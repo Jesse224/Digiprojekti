@@ -10,7 +10,7 @@ pygame.font.init()
 # Ruudun asetukset
 WIDTH, HEIGHT = 800, 600
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("RTS Prototyyppi - Valinnan poisto säilyttää käskyn")
+pygame.display.set_caption("RTS Prototyyppi - Viholliset ja taistelu")
 clock = pygame.time.Clock()
 
 # Fontti resurssien näyttämiseen
@@ -19,12 +19,31 @@ font = pygame.font.SysFont(None, 28)
 # Värit
 BG_COLOR = (30, 30, 35)
 UNIT_COLOR = (70, 130, 180)
+ENEMY_COLOR = (210, 55, 55)
 SELECTED_COLOR = (255, 215, 0)
 TARGET_COLOR = (220, 20, 60)
+ATTACK_TARGET_COLOR = (255, 110, 30)
 MINERAL_COLOR = (0, 200, 150)
 TEXT_COLOR = (240, 240, 240)
 BOX_BORDER_COLOR = (255, 215, 0)
 BOX_FILL_COLOR = (255, 215, 0, 40)
+HP_BG_COLOR = (70, 20, 20)
+HP_FG_COLOR = (60, 210, 90)
+ENEMY_HP_COLOR = (240, 80, 80)
+
+
+def draw_health_bar(surface, x, y, radius, hp, max_hp, fg_color):
+    """Piirtää pienen HP-palkin yksikön yläpuolelle, jos se on ottanut vahinkoa."""
+    if hp >= max_hp:
+        return
+    bar_width = radius * 2
+    bar_height = 5
+    left = int(x - radius)
+    top = int(y - radius - 12)
+
+    pygame.draw.rect(surface, HP_BG_COLOR, (left, top, bar_width, bar_height))
+    ratio = max(0.0, hp / max_hp)
+    pygame.draw.rect(surface, fg_color, (left, top, int(bar_width * ratio), bar_height))
 
 
 # Resurssiluokka (Mineraali)
@@ -36,32 +55,70 @@ class Mineral:
         self.amount = 50
 
 
-# Unitti-luokka
+# Pelaajan unitti-luokka
 class Unit:
     def __init__(self, x, y):
         self.x = float(x)
         self.y = float(y)
         self.radius = 20
         self.speed = 220
+        self.max_hp = 100
+        self.hp = self.max_hp
+        self.damage = 18
+        self.attack_range = 42
+        self.attack_cooldown = 0.7
+        self.attack_timer = 0.0
         self.is_selected = False
         self.target_x = self.x
         self.target_y = self.y
+        self.target_enemy = None
 
-    def update(self, dt, minerals):
-        # Lasketaan etäisyys liikkumiskohteeseen
-        dx = self.target_x - self.x
-        dy = self.target_y - self.y
-        distance = math.hypot(dx, dy)
-
-        # Liikkuminen kohteeseen
-        if distance > 2:
+    def move_toward(self, tx, ty, dist, dt):
+        if dist > 2:
             move_distance = self.speed * dt
-            if move_distance >= distance:
-                self.x = self.target_x
-                self.y = self.target_y
+            if move_distance >= dist:
+                self.x = float(tx)
+                self.y = float(ty)
             else:
-                self.x += (dx / distance) * move_distance
-                self.y += (dy / distance) * move_distance
+                dx = tx - self.x
+                dy = ty - self.y
+                self.x += (dx / dist) * move_distance
+                self.y += (dy / dist) * move_distance
+
+    def update(self, dt, minerals, enemies):
+        if self.attack_timer > 0:
+            self.attack_timer = max(0.0, self.attack_timer - dt)
+
+        # Varmistetaan, että kohdevihollinen on vielä hengissä
+        if self.target_enemy is not None and self.target_enemy not in enemies:
+            self.target_enemy = None
+            self.target_x = self.x
+            self.target_y = self.y
+
+        # Jos pelaaja on käskenyt hyökkäämään tiettyä vihollista
+        if self.target_enemy is not None:
+            dist_to_enemy = math.hypot(self.target_enemy.x - self.x, self.target_enemy.y - self.y)
+            if dist_to_enemy <= self.attack_range + self.target_enemy.radius:
+                if self.attack_timer <= 0:
+                    self.target_enemy.hp -= self.damage
+                    self.attack_timer = self.attack_cooldown
+            else:
+                self.move_toward(self.target_enemy.x, self.target_enemy.y, dist_to_enemy, dt)
+        else:
+            # Tavallinen liikkuminen kohteeseen
+            dx = self.target_x - self.x
+            dy = self.target_y - self.y
+            distance = math.hypot(dx, dy)
+            if distance > 2:
+                self.move_toward(self.target_x, self.target_y, distance, dt)
+
+            # Automaattinen lähitaistelu, jos vihollinen tulee kantamalle
+            if self.attack_timer <= 0:
+                for e in enemies:
+                    if math.hypot(e.x - self.x, e.y - self.y) <= self.attack_range + e.radius:
+                        e.hp -= self.damage
+                        self.attack_timer = self.attack_cooldown
+                        break
 
         # Tarkistetaan törmäys mineraaleihin
         global player_minerals
@@ -71,8 +128,16 @@ class Unit:
                 player_minerals += m.amount
 
     def draw(self, surface):
-        # Piirretään kohdemerkki vain, jos unitti on valittuna ja liikkuu
-        if self.is_selected and math.hypot(self.target_x - self.x, self.target_y - self.y) > 2:
+        # Piirretään hyökkäyskohdemerkki tai liikkumiskohdemerkki
+        if self.is_selected and self.target_enemy is not None:
+            pygame.draw.circle(
+                surface,
+                ATTACK_TARGET_COLOR,
+                (int(self.target_enemy.x), int(self.target_enemy.y)),
+                self.target_enemy.radius + 6,
+                2,
+            )
+        elif self.is_selected and math.hypot(self.target_x - self.x, self.target_y - self.y) > 2:
             pygame.draw.circle(
                 surface, TARGET_COLOR, (int(self.target_x), int(self.target_y)), 5
             )
@@ -91,21 +156,77 @@ class Unit:
         pygame.draw.circle(
             surface, UNIT_COLOR, (int(self.x), int(self.y)), self.radius
         )
+        draw_health_bar(surface, self.x, self.y, self.radius, self.hp, self.max_hp, HP_FG_COLOR)
 
 
-def resolve_unit_collisions(units):
-    """Työntää päällekkäiset yksiköt erilleen ja pitää ne kentän sisällä."""
+# Vihollisyksikkö ja perus-AI
+class Enemy:
+    def __init__(self, x, y):
+        self.x = float(x)
+        self.y = float(y)
+        self.radius = 20
+        self.speed = 135
+        self.max_hp = 80
+        self.hp = self.max_hp
+        self.damage = 12
+        self.attack_range = 40
+        self.aggro_range = 260
+        self.attack_cooldown = 1.0
+        self.attack_timer = 0.0
+
+    def update(self, dt, units):
+        if self.attack_timer > 0:
+            self.attack_timer = max(0.0, self.attack_timer - dt)
+
+        if not units:
+            return
+
+        # Etsitään lähin pelaajan yksikkö
+        nearest_unit = None
+        nearest_dist = float("inf")
+        for u in units:
+            d = math.hypot(u.x - self.x, u.y - self.y)
+            if d < nearest_dist:
+                nearest_dist = d
+                nearest_unit = u
+
+        if nearest_unit is None:
+            return
+
+        # Jos pelaajan yksikkö on hyökkäysetäisyydellä -> hyökätään
+        if nearest_dist <= self.attack_range + nearest_unit.radius:
+            if self.attack_timer <= 0:
+                nearest_unit.hp -= self.damage
+                self.attack_timer = self.attack_cooldown
+        # Jos pelaajan yksikkö on havaintoetäisyydellä -> liikutaan kohti sitä
+        elif nearest_dist <= self.aggro_range and nearest_dist > 2:
+            dx = nearest_unit.x - self.x
+            dy = nearest_unit.y - self.y
+            move_dist = min(self.speed * dt, nearest_dist)
+            self.x += (dx / nearest_dist) * move_dist
+            self.y += (dy / nearest_dist) * move_dist
+
+    def draw(self, surface):
+        pygame.draw.circle(surface, ENEMY_COLOR, (int(self.x), int(self.y)), self.radius)
+        draw_health_bar(
+            surface, self.x, self.y, self.radius, self.hp, self.max_hp, ENEMY_HP_COLOR
+        )
+
+
+def resolve_all_collisions(units, enemies):
+    """Estää kaikkien yksiköiden (sekä omien että vihollisten) menemisen päällekkäin."""
+    all_entities = list(units) + list(enemies)
     iterations = 3
     for _ in range(iterations):
-        count = len(units)
+        count = len(all_entities)
         for i in range(count):
-            u1 = units[i]
+            e1 = all_entities[i]
             for j in range(i + 1, count):
-                u2 = units[j]
-                dx = u2.x - u1.x
-                dy = u2.y - u1.y
+                e2 = all_entities[j]
+                dx = e2.x - e1.x
+                dy = e2.y - e1.y
                 dist = math.hypot(dx, dy)
-                min_dist = u1.radius + u2.radius
+                min_dist = e1.radius + e2.radius
 
                 if dist < min_dist:
                     if dist == 0:
@@ -118,14 +239,14 @@ def resolve_unit_collisions(units):
                         overlap = min_dist - dist
 
                     push = overlap * 0.5
-                    u1.x -= nx * push
-                    u1.y -= ny * push
-                    u2.x += nx * push
-                    u2.y += ny * push
+                    e1.x -= nx * push
+                    e1.y -= ny * push
+                    e2.x += nx * push
+                    e2.y += ny * push
 
-    for u in units:
-        u.x = max(u.radius, min(WIDTH - u.radius, u.x))
-        u.y = max(u.radius, min(HEIGHT - u.radius, u.y))
+    for entity in all_entities:
+        entity.x = max(entity.radius, min(WIDTH - entity.radius, entity.x))
+        entity.y = max(entity.radius, min(HEIGHT - entity.radius, entity.y))
 
 
 def get_selection_rect(start_pos, end_pos):
@@ -147,6 +268,25 @@ def unit_in_rect(unit, rect):
     return dist <= unit.radius
 
 
+def find_clicked_enemy(pos, enemies):
+    for e in enemies:
+        if math.hypot(pos[0] - e.x, pos[1] - e.y) <= e.radius:
+            return e
+    return None
+
+
+def issue_move_or_attack(pos, selected_units, enemies):
+    clicked_enemy = find_clicked_enemy(pos, enemies)
+    if clicked_enemy:
+        for u in selected_units:
+            u.target_enemy = clicked_enemy
+    else:
+        for u in selected_units:
+            u.target_enemy = None
+            u.target_x = pos[0] + random.uniform(-15, 15)
+            u.target_y = pos[1] + random.uniform(-15, 15)
+
+
 # Peliin liittyvät muuttujat
 player_minerals = 0
 units = [
@@ -155,7 +295,11 @@ units = [
     Unit(220, 260),
 ]
 
-# Luodaan mineraaleja kentälle
+enemies = [
+    Enemy(620, 220),
+    Enemy(640, 340),
+]
+
 minerals = [
     Mineral(420, 180),
     Mineral(550, 150),
@@ -195,9 +339,8 @@ while running:
 
             elif event.button == 3:
                 selected_units = [u for u in units if u.is_selected]
-                for u in selected_units:
-                    u.target_x = event.pos[0] + random.uniform(-15, 15)
-                    u.target_y = event.pos[1] + random.uniform(-15, 15)
+                if selected_units:
+                    issue_move_or_attack(event.pos, selected_units, enemies)
 
         elif event.type == pygame.MOUSEMOTION:
             if is_dragging:
@@ -235,9 +378,7 @@ while running:
                     else:
                         selected_units = [u for u in units if u.is_selected]
                         if selected_units:
-                            for u in selected_units:
-                                u.target_x = drag_current[0] + random.uniform(-15, 15)
-                                u.target_y = drag_current[1] + random.uniform(-15, 15)
+                            issue_move_or_attack(drag_current, selected_units, enemies)
                         else:
                             for u in units:
                                 u.is_selected = False
@@ -246,10 +387,18 @@ while running:
                 drag_start = None
                 drag_current = None
 
-    # Päivitetään pelilogiikka
+    # Päivitetään yksiköt, viholliset ja taistelu
     for u in units:
-        u.update(dt, minerals)
-    resolve_unit_collisions(units)
+        u.update(dt, minerals, enemies)
+
+    for e in enemies:
+        e.update(dt, units)
+
+    # Poistetaan tuhotut yksiköt ja viholliset
+    units = [u for u in units if u.hp > 0]
+    enemies = [e for e in enemies if e.hp > 0]
+
+    resolve_all_collisions(units, enemies)
 
     # Piirretään näkymä
     screen.fill(BG_COLOR)
@@ -257,6 +406,9 @@ while running:
     for m in minerals:
         pygame.draw.circle(screen, MINERAL_COLOR, (m.x, m.y), m.radius)
         pygame.draw.circle(screen, (255, 255, 255), (m.x - 3, m.y - 3), 3)
+
+    for e in enemies:
+        e.draw(screen)
 
     for u in units:
         u.draw(screen)
@@ -275,8 +427,10 @@ while running:
     selected_count = sum(1 for u in units if u.is_selected)
     score_text = font.render(f"Mineraalit: {player_minerals}", True, TEXT_COLOR)
     selected_text = font.render(f"Valittuna: {selected_count} / {len(units)}", True, TEXT_COLOR)
+    enemy_text = font.render(f"Viholliset: {len(enemies)}", True, TEXT_COLOR)
     screen.blit(score_text, (20, 20))
     screen.blit(selected_text, (20, 50))
+    screen.blit(enemy_text, (20, 80))
 
     pygame.display.flip()
 
