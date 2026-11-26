@@ -10,7 +10,7 @@ pygame.font.init()
 # Ruudun asetukset
 WIDTH, HEIGHT = 800, 600
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("RTS Prototyyppi - Viholliset ja taistelu")
+pygame.display.set_caption("RTS Prototyyppi - Miekat ja jousipyssyt")
 clock = pygame.time.Clock()
 
 # Fontti resurssien näyttämiseen
@@ -18,8 +18,10 @@ font = pygame.font.SysFont(None, 28)
 
 # Värit
 BG_COLOR = (30, 30, 35)
-UNIT_COLOR = (70, 130, 180)
-ENEMY_COLOR = (210, 55, 55)
+MELEE_COLOR = (70, 130, 180)
+RANGED_COLOR = (65, 195, 210)
+ENEMY_MELEE_COLOR = (210, 55, 55)
+ENEMY_RANGED_COLOR = (235, 125, 50)
 SELECTED_COLOR = (255, 215, 0)
 TARGET_COLOR = (220, 20, 60)
 ATTACK_TARGET_COLOR = (255, 110, 30)
@@ -30,6 +32,50 @@ BOX_FILL_COLOR = (255, 215, 0, 40)
 HP_BG_COLOR = (70, 20, 20)
 HP_FG_COLOR = (60, 210, 90)
 ENEMY_HP_COLOR = (240, 80, 80)
+ARROW_COLOR = (255, 235, 140)
+SWORD_BLADE_COLOR = (225, 232, 240)
+SWORD_GUARD_COLOR = (245, 195, 65)
+HILT_COLOR = (120, 75, 40)
+BOW_WOOD_COLOR = (165, 105, 50)
+BOW_STRING_COLOR = (235, 235, 235)
+
+
+def rot_pt(cx, cy, local_x, local_y, angle):
+    """Kierrättää lokaalin pisteen (local_x, local_y) maailmankoordinaatteihin kulmassa angle."""
+    cos_a = math.cos(angle)
+    sin_a = math.sin(angle)
+    wx = cx + local_x * cos_a - local_y * sin_a
+    wy = cy + local_x * sin_a + local_y * cos_a
+    return (int(wx), int(wy))
+
+
+def draw_sword(surface, x, y, radius, angle, swing_progress=0.0):
+    """Piirtää miekan yksikön eteen ja animoi sivalsuliikkeen iskun yhteydessä."""
+    swing_offset = math.sin(swing_progress * math.pi) * 0.65 if swing_progress > 0 else 0.0
+    a = angle + swing_offset
+    reach = radius * 0.65
+
+    grip_start = rot_pt(x, y, reach, 0, a)
+    grip_end = rot_pt(x, y, reach + 5, 0, a)
+    guard_p1 = rot_pt(x, y, reach + 5, -5, a)
+    guard_p2 = rot_pt(x, y, reach + 5, 5, a)
+    blade_tip = rot_pt(x, y, reach + 22, 0, a)
+
+    pygame.draw.line(surface, HILT_COLOR, grip_start, grip_end, 3)
+    pygame.draw.line(surface, SWORD_GUARD_COLOR, guard_p1, guard_p2, 3)
+    pygame.draw.line(surface, SWORD_BLADE_COLOR, grip_end, blade_tip, 3)
+
+
+def draw_bow(surface, x, y, radius, angle):
+    """Piirtää jousipyssyn yksikön eteen."""
+    bow_x = radius * 0.78
+    # Kaareva jousikaari kolmella pisteellä
+    top_tip = rot_pt(x, y, bow_x - 3, -11, angle)
+    mid_arc = rot_pt(x, y, bow_x + 5, 0, angle)
+    bot_tip = rot_pt(x, y, bow_x - 3, 11, angle)
+
+    pygame.draw.lines(surface, BOW_WOOD_COLOR, False, [top_tip, mid_arc, bot_tip], 3)
+    pygame.draw.line(surface, BOW_STRING_COLOR, top_tip, bot_tip, 1)
 
 
 def draw_health_bar(surface, x, y, radius, hp, max_hp, fg_color):
@@ -46,6 +92,28 @@ def draw_health_bar(surface, x, y, radius, hp, max_hp, fg_color):
     pygame.draw.rect(surface, fg_color, (left, top, int(bar_width * ratio), bar_height))
 
 
+def configure_combat_stats(entity, unit_type, is_enemy):
+    """Asettaa yksikkötyypin (melee / ranged) mukaiset arvot."""
+    entity.unit_type = unit_type
+    if unit_type == "ranged":
+        entity.radius = 18
+        entity.speed = 205 if not is_enemy else 125
+        entity.max_hp = 70 if not is_enemy else 60
+        entity.damage = 14 if not is_enemy else 10
+        entity.attack_range = 195
+        entity.attack_cooldown = 1.05
+        entity.color = ENEMY_RANGED_COLOR if is_enemy else RANGED_COLOR
+    else:
+        entity.radius = 21
+        entity.speed = 225 if not is_enemy else 140
+        entity.max_hp = 125 if not is_enemy else 100
+        entity.damage = 20 if not is_enemy else 13
+        entity.attack_range = 42
+        entity.attack_cooldown = 0.72
+        entity.color = ENEMY_MELEE_COLOR if is_enemy else MELEE_COLOR
+    entity.hp = entity.max_hp
+
+
 # Resurssiluokka (Mineraali)
 class Mineral:
     def __init__(self, x, y):
@@ -57,17 +125,12 @@ class Mineral:
 
 # Pelaajan unitti-luokka
 class Unit:
-    def __init__(self, x, y):
+    def __init__(self, x, y, unit_type="melee"):
         self.x = float(x)
         self.y = float(y)
-        self.radius = 20
-        self.speed = 220
-        self.max_hp = 100
-        self.hp = self.max_hp
-        self.damage = 18
-        self.attack_range = 42
-        self.attack_cooldown = 0.7
+        configure_combat_stats(self, unit_type, is_enemy=False)
         self.attack_timer = 0.0
+        self.aim_angle = 0.0
         self.is_selected = False
         self.target_x = self.x
         self.target_y = self.y
@@ -75,6 +138,7 @@ class Unit:
 
     def move_toward(self, tx, ty, dist, dt):
         if dist > 2:
+            self.aim_angle = math.atan2(ty - self.y, tx - self.x)
             move_distance = self.speed * dt
             if move_distance >= dist:
                 self.x = float(tx)
@@ -85,7 +149,14 @@ class Unit:
                 self.x += (dx / dist) * move_distance
                 self.y += (dy / dist) * move_distance
 
-    def update(self, dt, minerals, enemies):
+    def perform_attack(self, enemy, effects_out):
+        self.aim_angle = math.atan2(enemy.y - self.y, enemy.x - self.x)
+        enemy.hp -= self.damage
+        self.attack_timer = self.attack_cooldown
+        if self.unit_type == "ranged":
+            effects_out.append(((self.x, self.y), (enemy.x, enemy.y), 0.14))
+
+    def update(self, dt, minerals, enemies, effects_out):
         if self.attack_timer > 0:
             self.attack_timer = max(0.0, self.attack_timer - dt)
 
@@ -99,9 +170,9 @@ class Unit:
         if self.target_enemy is not None:
             dist_to_enemy = math.hypot(self.target_enemy.x - self.x, self.target_enemy.y - self.y)
             if dist_to_enemy <= self.attack_range + self.target_enemy.radius:
+                self.aim_angle = math.atan2(self.target_enemy.y - self.y, self.target_enemy.x - self.x)
                 if self.attack_timer <= 0:
-                    self.target_enemy.hp -= self.damage
-                    self.attack_timer = self.attack_cooldown
+                    self.perform_attack(self.target_enemy, effects_out)
             else:
                 self.move_toward(self.target_enemy.x, self.target_enemy.y, dist_to_enemy, dt)
         else:
@@ -112,12 +183,11 @@ class Unit:
             if distance > 2:
                 self.move_toward(self.target_x, self.target_y, distance, dt)
 
-            # Automaattinen lähitaistelu, jos vihollinen tulee kantamalle
+            # Automaattinen hyökkäys, jos vihollinen tulee kantamalle
             if self.attack_timer <= 0:
                 for e in enemies:
                     if math.hypot(e.x - self.x, e.y - self.y) <= self.attack_range + e.radius:
-                        e.hp -= self.damage
-                        self.attack_timer = self.attack_cooldown
+                        self.perform_attack(e, effects_out)
                         break
 
         # Tarkistetaan törmäys mineraaleihin
@@ -154,27 +224,31 @@ class Unit:
 
         # Piirretään unitti
         pygame.draw.circle(
-            surface, UNIT_COLOR, (int(self.x), int(self.y)), self.radius
+            surface, self.color, (int(self.x), int(self.y)), self.radius
         )
+
+        # Piirretään ase (miekka tai jousipyssy)
+        if self.unit_type == "ranged":
+            draw_bow(surface, self.x, self.y, self.radius, self.aim_angle)
+        else:
+            swing_window = 0.22
+            swing_prog = max(0.0, (self.attack_timer - (self.attack_cooldown - swing_window)) / swing_window) if self.attack_timer > self.attack_cooldown - swing_window else 0.0
+            draw_sword(surface, self.x, self.y, self.radius, self.aim_angle, swing_prog)
+
         draw_health_bar(surface, self.x, self.y, self.radius, self.hp, self.max_hp, HP_FG_COLOR)
 
 
 # Vihollisyksikkö ja perus-AI
 class Enemy:
-    def __init__(self, x, y):
+    def __init__(self, x, y, unit_type="melee"):
         self.x = float(x)
         self.y = float(y)
-        self.radius = 20
-        self.speed = 135
-        self.max_hp = 80
-        self.hp = self.max_hp
-        self.damage = 12
-        self.attack_range = 40
-        self.aggro_range = 260
-        self.attack_cooldown = 1.0
+        configure_combat_stats(self, unit_type, is_enemy=True)
+        self.aggro_range = 280 if unit_type == "ranged" else 250
         self.attack_timer = 0.0
+        self.aim_angle = math.pi
 
-    def update(self, dt, units):
+    def update(self, dt, units, effects_out):
         if self.attack_timer > 0:
             self.attack_timer = max(0.0, self.attack_timer - dt)
 
@@ -193,21 +267,31 @@ class Enemy:
         if nearest_unit is None:
             return
 
-        # Jos pelaajan yksikkö on hyökkäysetäisyydellä -> hyökätään
+        # Jos pelaajan yksikkö on oman tyypin hyökkäysetäisyydellä -> hyökätään
         if nearest_dist <= self.attack_range + nearest_unit.radius:
+            self.aim_angle = math.atan2(nearest_unit.y - self.y, nearest_unit.x - self.x)
             if self.attack_timer <= 0:
                 nearest_unit.hp -= self.damage
                 self.attack_timer = self.attack_cooldown
+                if self.unit_type == "ranged":
+                    effects_out.append(((self.x, self.y), (nearest_unit.x, nearest_unit.y), 0.14))
         # Jos pelaajan yksikkö on havaintoetäisyydellä -> liikutaan kohti sitä
         elif nearest_dist <= self.aggro_range and nearest_dist > 2:
             dx = nearest_unit.x - self.x
             dy = nearest_unit.y - self.y
+            self.aim_angle = math.atan2(dy, dx)
             move_dist = min(self.speed * dt, nearest_dist)
             self.x += (dx / nearest_dist) * move_dist
             self.y += (dy / nearest_dist) * move_dist
 
     def draw(self, surface):
-        pygame.draw.circle(surface, ENEMY_COLOR, (int(self.x), int(self.y)), self.radius)
+        pygame.draw.circle(surface, self.color, (int(self.x), int(self.y)), self.radius)
+        if self.unit_type == "ranged":
+            draw_bow(surface, self.x, self.y, self.radius, self.aim_angle)
+        else:
+            swing_window = 0.22
+            swing_prog = max(0.0, (self.attack_timer - (self.attack_cooldown - swing_window)) / swing_window) if self.attack_timer > self.attack_cooldown - swing_window else 0.0
+            draw_sword(surface, self.x, self.y, self.radius, self.aim_angle, swing_prog)
         draw_health_bar(
             surface, self.x, self.y, self.radius, self.hp, self.max_hp, ENEMY_HP_COLOR
         )
@@ -290,14 +374,16 @@ def issue_move_or_attack(pos, selected_units, enemies):
 # Peliin liittyvät muuttujat
 player_minerals = 0
 units = [
-    Unit(150, 220),
-    Unit(150, 300),
-    Unit(220, 260),
+    Unit(140, 210, "melee"),
+    Unit(140, 290, "melee"),
+    Unit(100, 250, "ranged"),
+    Unit(190, 250, "ranged"),
 ]
 
 enemies = [
-    Enemy(620, 220),
-    Enemy(640, 340),
+    Enemy(610, 210, "melee"),
+    Enemy(610, 310, "melee"),
+    Enemy(670, 260, "ranged"),
 ]
 
 minerals = [
@@ -307,6 +393,8 @@ minerals = [
     Mineral(500, 300),
     Mineral(380, 460),
 ]
+
+shot_effects = []  # Lista nuoliviivoista: [(x1, y1), (x2, y2), jäljellä_s]
 
 # Valintalaatikon tilamuuttujat
 is_dragging = False
@@ -389,10 +477,18 @@ while running:
 
     # Päivitetään yksiköt, viholliset ja taistelu
     for u in units:
-        u.update(dt, minerals, enemies)
+        u.update(dt, minerals, enemies, shot_effects)
 
     for e in enemies:
-        e.update(dt, units)
+        e.update(dt, units, shot_effects)
+
+    # Päivitetään lyhyet nuoliefektit
+    updated_effects = []
+    for start_pt, end_pt, timer in shot_effects:
+        new_timer = timer - dt
+        if new_timer > 0:
+            updated_effects.append((start_pt, end_pt, new_timer))
+    shot_effects = updated_effects
 
     # Poistetaan tuhotut yksiköt ja viholliset
     units = [u for u in units if u.hp > 0]
@@ -413,6 +509,15 @@ while running:
     for u in units:
         u.draw(screen)
 
+    for start_pt, end_pt, _ in shot_effects:
+        pygame.draw.line(
+            screen,
+            ARROW_COLOR,
+            (int(start_pt[0]), int(start_pt[1])),
+            (int(end_pt[0]), int(end_pt[1])),
+            2,
+        )
+
     if is_dragging and drag_start and drag_current:
         drag_dist = math.hypot(
             drag_current[0] - drag_start[0], drag_current[1] - drag_start[1]
@@ -424,13 +529,19 @@ while running:
             screen.blit(box_surface, sel_rect.topleft)
             pygame.draw.rect(screen, BOX_BORDER_COLOR, sel_rect, 2)
 
+    melee_count = sum(1 for u in units if u.unit_type == "melee")
+    ranged_count = sum(1 for u in units if u.unit_type == "ranged")
     selected_count = sum(1 for u in units if u.is_selected)
+
     score_text = font.render(f"Mineraalit: {player_minerals}", True, TEXT_COLOR)
     selected_text = font.render(f"Valittuna: {selected_count} / {len(units)}", True, TEXT_COLOR)
+    roster_text = font.render(f"Omat: {melee_count} Miekka, {ranged_count} Jousi", True, TEXT_COLOR)
     enemy_text = font.render(f"Viholliset: {len(enemies)}", True, TEXT_COLOR)
+
     screen.blit(score_text, (20, 20))
     screen.blit(selected_text, (20, 50))
-    screen.blit(enemy_text, (20, 80))
+    screen.blit(roster_text, (20, 80))
+    screen.blit(enemy_text, (20, 110))
 
     pygame.display.flip()
 
