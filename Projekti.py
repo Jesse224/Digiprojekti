@@ -10,11 +10,16 @@ pygame.font.init()
 # Ruudun asetukset
 WIDTH, HEIGHT = 800, 600
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("RTS Prototyyppi - Miekat ja jousipyssyt")
+pygame.display.set_caption("RTS Prototyyppi - Voitto ja häviö")
 clock = pygame.time.Clock()
 
-# Fontti resurssien näyttämiseen
+# Fontit
 font = pygame.font.SysFont(None, 28)
+title_font = pygame.font.SysFont(None, 64)
+button_font = pygame.font.SysFont(None, 36)
+
+# Painikkeen sijainti ja koko
+RESTART_BUTTON_RECT = pygame.Rect(WIDTH // 2 - 125, HEIGHT // 2 + 25, 250, 54)
 
 # Värit
 BG_COLOR = (30, 30, 35)
@@ -38,6 +43,12 @@ SWORD_GUARD_COLOR = (245, 195, 65)
 HILT_COLOR = (120, 75, 40)
 BOW_WOOD_COLOR = (165, 105, 50)
 BOW_STRING_COLOR = (235, 235, 235)
+OVERLAY_COLOR = (10, 10, 14, 185)
+VICTORY_COLOR = (80, 225, 125)
+DEFEAT_COLOR = (235, 75, 75)
+BUTTON_COLOR = (65, 125, 190)
+BUTTON_HOVER_COLOR = (85, 150, 220)
+BUTTON_BORDER_COLOR = (220, 230, 240)
 
 
 def rot_pt(cx, cy, local_x, local_y, angle):
@@ -69,7 +80,6 @@ def draw_sword(surface, x, y, radius, angle, swing_progress=0.0):
 def draw_bow(surface, x, y, radius, angle):
     """Piirtää jousipyssyn yksikön eteen."""
     bow_x = radius * 0.78
-    # Kaareva jousikaari kolmella pisteellä
     top_tip = rot_pt(x, y, bow_x - 3, -11, angle)
     mid_arc = rot_pt(x, y, bow_x + 5, 0, angle)
     bot_tip = rot_pt(x, y, bow_x - 3, 11, angle)
@@ -157,16 +167,15 @@ class Unit:
             effects_out.append(((self.x, self.y), (enemy.x, enemy.y), 0.14))
 
     def update(self, dt, minerals, enemies, effects_out):
+        global player_minerals
         if self.attack_timer > 0:
             self.attack_timer = max(0.0, self.attack_timer - dt)
 
-        # Varmistetaan, että kohdevihollinen on vielä hengissä
         if self.target_enemy is not None and self.target_enemy not in enemies:
             self.target_enemy = None
             self.target_x = self.x
             self.target_y = self.y
 
-        # Jos pelaaja on käskenyt hyökkäämään tiettyä vihollista
         if self.target_enemy is not None:
             dist_to_enemy = math.hypot(self.target_enemy.x - self.x, self.target_enemy.y - self.y)
             if dist_to_enemy <= self.attack_range + self.target_enemy.radius:
@@ -176,29 +185,24 @@ class Unit:
             else:
                 self.move_toward(self.target_enemy.x, self.target_enemy.y, dist_to_enemy, dt)
         else:
-            # Tavallinen liikkuminen kohteeseen
             dx = self.target_x - self.x
             dy = self.target_y - self.y
             distance = math.hypot(dx, dy)
             if distance > 2:
                 self.move_toward(self.target_x, self.target_y, distance, dt)
 
-            # Automaattinen hyökkäys, jos vihollinen tulee kantamalle
             if self.attack_timer <= 0:
                 for e in enemies:
                     if math.hypot(e.x - self.x, e.y - self.y) <= self.attack_range + e.radius:
                         self.perform_attack(e, effects_out)
                         break
 
-        # Tarkistetaan törmäys mineraaleihin
-        global player_minerals
         for m in minerals[:]:
             if math.hypot(self.x - m.x, self.y - m.y) <= self.radius + m.radius:
                 minerals.remove(m)
                 player_minerals += m.amount
 
     def draw(self, surface):
-        # Piirretään hyökkäyskohdemerkki tai liikkumiskohdemerkki
         if self.is_selected and self.target_enemy is not None:
             pygame.draw.circle(
                 surface,
@@ -212,7 +216,6 @@ class Unit:
                 surface, TARGET_COLOR, (int(self.target_x), int(self.target_y)), 5
             )
 
-        # Piirretään valintarengas
         if self.is_selected:
             pygame.draw.circle(
                 surface,
@@ -222,17 +225,17 @@ class Unit:
                 2,
             )
 
-        # Piirretään unitti
-        pygame.draw.circle(
-            surface, self.color, (int(self.x), int(self.y)), self.radius
-        )
+        pygame.draw.circle(surface, self.color, (int(self.x), int(self.y)), self.radius)
 
-        # Piirretään ase (miekka tai jousipyssy)
         if self.unit_type == "ranged":
             draw_bow(surface, self.x, self.y, self.radius, self.aim_angle)
         else:
             swing_window = 0.22
-            swing_prog = max(0.0, (self.attack_timer - (self.attack_cooldown - swing_window)) / swing_window) if self.attack_timer > self.attack_cooldown - swing_window else 0.0
+            swing_prog = (
+                max(0.0, (self.attack_timer - (self.attack_cooldown - swing_window)) / swing_window)
+                if self.attack_timer > self.attack_cooldown - swing_window
+                else 0.0
+            )
             draw_sword(surface, self.x, self.y, self.radius, self.aim_angle, swing_prog)
 
         draw_health_bar(surface, self.x, self.y, self.radius, self.hp, self.max_hp, HP_FG_COLOR)
@@ -255,7 +258,6 @@ class Enemy:
         if not units:
             return
 
-        # Etsitään lähin pelaajan yksikkö
         nearest_unit = None
         nearest_dist = float("inf")
         for u in units:
@@ -267,7 +269,6 @@ class Enemy:
         if nearest_unit is None:
             return
 
-        # Jos pelaajan yksikkö on oman tyypin hyökkäysetäisyydellä -> hyökätään
         if nearest_dist <= self.attack_range + nearest_unit.radius:
             self.aim_angle = math.atan2(nearest_unit.y - self.y, nearest_unit.x - self.x)
             if self.attack_timer <= 0:
@@ -275,7 +276,6 @@ class Enemy:
                 self.attack_timer = self.attack_cooldown
                 if self.unit_type == "ranged":
                     effects_out.append(((self.x, self.y), (nearest_unit.x, nearest_unit.y), 0.14))
-        # Jos pelaajan yksikkö on havaintoetäisyydellä -> liikutaan kohti sitä
         elif nearest_dist <= self.aggro_range and nearest_dist > 2:
             dx = nearest_unit.x - self.x
             dy = nearest_unit.y - self.y
@@ -290,7 +290,11 @@ class Enemy:
             draw_bow(surface, self.x, self.y, self.radius, self.aim_angle)
         else:
             swing_window = 0.22
-            swing_prog = max(0.0, (self.attack_timer - (self.attack_cooldown - swing_window)) / swing_window) if self.attack_timer > self.attack_cooldown - swing_window else 0.0
+            swing_prog = (
+                max(0.0, (self.attack_timer - (self.attack_cooldown - swing_window)) / swing_window)
+                if self.attack_timer > self.attack_cooldown - swing_window
+                else 0.0
+            )
             draw_sword(surface, self.x, self.y, self.radius, self.aim_angle, swing_prog)
         draw_health_bar(
             surface, self.x, self.y, self.radius, self.hp, self.max_hp, ENEMY_HP_COLOR
@@ -298,7 +302,7 @@ class Enemy:
 
 
 def resolve_all_collisions(units, enemies):
-    """Estää kaikkien yksiköiden (sekä omien että vihollisten) menemisen päällekkäin."""
+    """Estää kaikkien yksiköiden menemisen päällekkäin ja pitää ne kentällä."""
     all_entities = list(units) + list(enemies)
     iterations = 3
     for _ in range(iterations):
@@ -371,30 +375,71 @@ def issue_move_or_attack(pos, selected_units, enemies):
             u.target_y = pos[1] + random.uniform(-15, 15)
 
 
+def create_initial_entities():
+    initial_units = [
+        Unit(140, 210, "melee"),
+        Unit(140, 290, "melee"),
+        Unit(100, 250, "ranged"),
+        Unit(190, 250, "ranged"),
+    ]
+    initial_enemies = [
+        Enemy(610, 210, "melee"),
+        Enemy(610, 310, "melee"),
+        Enemy(670, 260, "ranged"),
+    ]
+    initial_minerals = [
+        Mineral(420, 180),
+        Mineral(550, 150),
+        Mineral(620, 400),
+        Mineral(500, 300),
+        Mineral(380, 460),
+    ]
+    return initial_units, initial_enemies, initial_minerals
+
+
+def draw_end_screen(surface, state, mouse_pos):
+    """Piirtää voitto- tai häviöruudun ja uudelleenkäynnistyspainikkeen."""
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill(OVERLAY_COLOR)
+    surface.blit(overlay, (0, 0))
+
+    if state == "victory":
+        heading = "VOITIT!"
+        heading_color = VICTORY_COLOR
+        sub_text = "Kaikki viholliset on kukistettu."
+    else:
+        heading = "HÄVISIT!"
+        heading_color = DEFEAT_COLOR
+        sub_text = "Kaikki omat yksikkösi tuhoutuivat."
+
+    title_surf = title_font.render(heading, True, heading_color)
+    title_rect = title_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 75))
+    surface.blit(title_surf, title_rect)
+
+    sub_surf = font.render(sub_text, True, TEXT_COLOR)
+    sub_rect = sub_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 25))
+    surface.blit(sub_surf, sub_rect)
+
+    is_hovered = RESTART_BUTTON_RECT.collidepoint(mouse_pos)
+    btn_bg = BUTTON_HOVER_COLOR if is_hovered else BUTTON_COLOR
+
+    pygame.draw.rect(surface, btn_bg, RESTART_BUTTON_RECT, border_radius=8)
+    pygame.draw.rect(surface, BUTTON_BORDER_COLOR, RESTART_BUTTON_RECT, 2, border_radius=8)
+
+    btn_label = button_font.render("Pelaa uudelleen", True, TEXT_COLOR)
+    btn_label_rect = btn_label.get_rect(center=RESTART_BUTTON_RECT.center)
+    surface.blit(btn_label, btn_label_rect)
+
+    hint_surf = font.render("Tai paina R käynnistääksesi uudelleen", True, (190, 195, 205))
+    hint_rect = hint_surf.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 102))
+    surface.blit(hint_surf, hint_rect)
+
+
 # Peliin liittyvät muuttujat
 player_minerals = 0
-units = [
-    Unit(140, 210, "melee"),
-    Unit(140, 290, "melee"),
-    Unit(100, 250, "ranged"),
-    Unit(190, 250, "ranged"),
-]
-
-enemies = [
-    Enemy(610, 210, "melee"),
-    Enemy(610, 310, "melee"),
-    Enemy(670, 260, "ranged"),
-]
-
-minerals = [
-    Mineral(420, 180),
-    Mineral(550, 150),
-    Mineral(620, 400),
-    Mineral(500, 300),
-    Mineral(380, 460),
-]
-
-shot_effects = []  # Lista nuoliviivoista: [(x1, y1), (x2, y2), jäljellä_s]
+units, enemies, minerals = create_initial_entities()
+shot_effects = []
+game_state = "playing"  # "playing", "victory", "defeat"
 
 # Valintalaatikon tilamuuttujat
 is_dragging = False
@@ -402,17 +447,35 @@ drag_start = None
 drag_current = None
 DRAG_THRESHOLD = 6
 
+
+def reset_game():
+    """Nollaa pelin alkutilaan."""
+    global player_minerals, units, enemies, minerals, shot_effects, game_state
+    global is_dragging, drag_start, drag_current
+
+    player_minerals = 0
+    units, enemies, minerals = create_initial_entities()
+    shot_effects = []
+    game_state = "playing"
+    is_dragging = False
+    drag_start = None
+    drag_current = None
+
+
 # Pelisilmukka
 running = True
 while running:
     dt = clock.tick(60) / 1000.0
+    mouse_pos = pygame.mouse.get_pos()
 
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
 
         elif event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_ESCAPE:
+            if game_state in ("victory", "defeat") and event.key == pygame.K_r:
+                reset_game()
+            elif game_state == "playing" and event.key == pygame.K_ESCAPE:
                 for u in units:
                     u.is_selected = False
                 is_dragging = False
@@ -420,22 +483,25 @@ while running:
                 drag_current = None
 
         elif event.type == pygame.MOUSEBUTTONDOWN:
-            if event.button == 1:
-                is_dragging = True
-                drag_start = event.pos
-                drag_current = event.pos
-
-            elif event.button == 3:
-                selected_units = [u for u in units if u.is_selected]
-                if selected_units:
-                    issue_move_or_attack(event.pos, selected_units, enemies)
+            if game_state in ("victory", "defeat"):
+                if event.button == 1 and RESTART_BUTTON_RECT.collidepoint(event.pos):
+                    reset_game()
+            else:
+                if event.button == 1:
+                    is_dragging = True
+                    drag_start = event.pos
+                    drag_current = event.pos
+                elif event.button == 3:
+                    selected_units = [u for u in units if u.is_selected]
+                    if selected_units:
+                        issue_move_or_attack(event.pos, selected_units, enemies)
 
         elif event.type == pygame.MOUSEMOTION:
-            if is_dragging:
+            if game_state == "playing" and is_dragging:
                 drag_current = event.pos
 
         elif event.type == pygame.MOUSEBUTTONUP:
-            if event.button == 1 and is_dragging:
+            if game_state == "playing" and event.button == 1 and is_dragging:
                 drag_current = event.pos
                 drag_dist = math.hypot(
                     drag_current[0] - drag_start[0],
@@ -452,7 +518,6 @@ while running:
                     if not any_selected:
                         for u in units:
                             u.is_selected = False
-
                 else:
                     clicked_unit = None
                     for u in units:
@@ -475,26 +540,31 @@ while running:
                 drag_start = None
                 drag_current = None
 
-    # Päivitetään yksiköt, viholliset ja taistelu
-    for u in units:
-        u.update(dt, minerals, enemies, shot_effects)
+    # Päivitetään pelilogiikka vain aktiivisen pelitilan aikana
+    if game_state == "playing":
+        for u in units:
+            u.update(dt, minerals, enemies, shot_effects)
 
-    for e in enemies:
-        e.update(dt, units, shot_effects)
+        for e in enemies:
+            e.update(dt, units, shot_effects)
 
-    # Päivitetään lyhyet nuoliefektit
-    updated_effects = []
-    for start_pt, end_pt, timer in shot_effects:
-        new_timer = timer - dt
-        if new_timer > 0:
-            updated_effects.append((start_pt, end_pt, new_timer))
-    shot_effects = updated_effects
+        updated_effects = []
+        for start_pt, end_pt, timer in shot_effects:
+            new_timer = timer - dt
+            if new_timer > 0:
+                updated_effects.append((start_pt, end_pt, new_timer))
+        shot_effects = updated_effects
 
-    # Poistetaan tuhotut yksiköt ja viholliset
-    units = [u for u in units if u.hp > 0]
-    enemies = [e for e in enemies if e.hp > 0]
+        units = [u for u in units if u.hp > 0]
+        enemies = [e for e in enemies if e.hp > 0]
 
-    resolve_all_collisions(units, enemies)
+        resolve_all_collisions(units, enemies)
+
+        # Tarkistetaan voitto- ja häviöehdot
+        if len(enemies) == 0:
+            game_state = "victory"
+        elif len(units) == 0:
+            game_state = "defeat"
 
     # Piirretään näkymä
     screen.fill(BG_COLOR)
@@ -518,7 +588,7 @@ while running:
             2,
         )
 
-    if is_dragging and drag_start and drag_current:
+    if game_state == "playing" and is_dragging and drag_start and drag_current:
         drag_dist = math.hypot(
             drag_current[0] - drag_start[0], drag_current[1] - drag_start[1]
         )
@@ -542,6 +612,9 @@ while running:
     screen.blit(selected_text, (20, 50))
     screen.blit(roster_text, (20, 80))
     screen.blit(enemy_text, (20, 110))
+
+    if game_state in ("victory", "defeat"):
+        draw_end_screen(screen, game_state, mouse_pos)
 
     pygame.display.flip()
 
