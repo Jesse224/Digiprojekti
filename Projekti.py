@@ -7,19 +7,26 @@ import pygame
 pygame.init()
 pygame.font.init()
 
-# Ruudun asetukset
-WIDTH, HEIGHT = 800, 600
+# Ruudun asetukset (+25 % alkuperäisestä 800x600 koosta)
+WIDTH, HEIGHT = 1000, 750
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("RTS Prototyyppi - Voitto ja häviö")
+pygame.display.set_caption("RTS Prototyyppi - Vahvistuva vihollisjoukko")
 clock = pygame.time.Clock()
+
+# Yksiköiden hinnat mineraaleina
+MELEE_COST = 50
+RANGED_COST = 75
 
 # Fontit
 font = pygame.font.SysFont(None, 28)
+hud_small_font = pygame.font.SysFont(None, 24)
 title_font = pygame.font.SysFont(None, 64)
 button_font = pygame.font.SysFont(None, 36)
 
-# Painikkeen sijainti ja koko
+# Painikkeiden sijainnit ja koot
 RESTART_BUTTON_RECT = pygame.Rect(WIDTH // 2 - 125, HEIGHT // 2 + 25, 250, 54)
+BUY_MELEE_RECT = pygame.Rect(20, HEIGHT - 54, 175, 36)
+BUY_RANGED_RECT = pygame.Rect(205, HEIGHT - 54, 175, 36)
 
 # Värit
 BG_COLOR = (30, 30, 35)
@@ -32,6 +39,7 @@ TARGET_COLOR = (220, 20, 60)
 ATTACK_TARGET_COLOR = (255, 110, 30)
 MINERAL_COLOR = (0, 200, 150)
 TEXT_COLOR = (240, 240, 240)
+DISABLED_TEXT_COLOR = (135, 140, 150)
 BOX_BORDER_COLOR = (255, 215, 0)
 BOX_FILL_COLOR = (255, 215, 0, 40)
 HP_BG_COLOR = (70, 20, 20)
@@ -48,6 +56,7 @@ VICTORY_COLOR = (80, 225, 125)
 DEFEAT_COLOR = (235, 75, 75)
 BUTTON_COLOR = (65, 125, 190)
 BUTTON_HOVER_COLOR = (85, 150, 220)
+BUTTON_DISABLED_COLOR = (45, 50, 60)
 BUTTON_BORDER_COLOR = (220, 230, 240)
 
 
@@ -375,24 +384,69 @@ def issue_move_or_attack(pos, selected_units, enemies):
             u.target_y = pos[1] + random.uniform(-15, 15)
 
 
-def create_initial_entities():
-    initial_units = [
-        Unit(140, 210, "melee"),
-        Unit(140, 290, "melee"),
-        Unit(100, 250, "ranged"),
-        Unit(190, 250, "ranged"),
+def try_buy_unit(unit_type):
+    """Ostaa uuden yksikön, jos pelaajalla on riittävästi mineraaleja."""
+    global player_minerals
+    cost = MELEE_COST if unit_type == "melee" else RANGED_COST
+    if player_minerals < cost:
+        return False
+
+    player_minerals -= cost
+    spawn_x = 160 + random.uniform(-25, 25)
+    spawn_y = HEIGHT // 2 + random.uniform(-50, 50)
+    new_unit = Unit(spawn_x, spawn_y, unit_type)
+    units.append(new_unit)
+    return True
+
+
+def draw_recruit_buttons(surface, mouse_pos, minerals_count):
+    """Piirtää pikanapit miekka- ja jousiyksiköiden ostamiseen."""
+    buttons = [
+        (BUY_MELEE_RECT, f"1: Miekka ({MELEE_COST})", MELEE_COST),
+        (BUY_RANGED_RECT, f"2: Jousi ({RANGED_COST})", RANGED_COST),
     ]
+    for rect, label, cost in buttons:
+        can_afford = minerals_count >= cost
+        hovered = can_afford and rect.collidepoint(mouse_pos)
+        if not can_afford:
+            bg = BUTTON_DISABLED_COLOR
+            txt_color = DISABLED_TEXT_COLOR
+        else:
+            bg = BUTTON_HOVER_COLOR if hovered else BUTTON_COLOR
+            txt_color = TEXT_COLOR
+
+        pygame.draw.rect(surface, bg, rect, border_radius=6)
+        pygame.draw.rect(surface, BUTTON_BORDER_COLOR, rect, 2, border_radius=6)
+
+        lbl_surf = hud_small_font.render(label, True, txt_color)
+        lbl_rect = lbl_surf.get_rect(center=rect.center)
+        surface.blit(lbl_surf, lbl_rect)
+
+
+def create_initial_entities():
+    cx, cy = WIDTH // 2, HEIGHT // 2  # Kartan keskipiste (500, 375)
+    initial_units = [
+        Unit(160, cy - 45, "melee"),
+        Unit(160, cy + 45, "melee"),
+        Unit(115, cy, "ranged"),
+        Unit(210, cy, "ranged"),
+    ]
+    # Laajempi vihollisjoukko, jotta resurssien keruu ja vahvistusten ostaminen vaikuttavat selvästi
     initial_enemies = [
-        Enemy(610, 210, "melee"),
-        Enemy(610, 310, "melee"),
-        Enemy(670, 260, "ranged"),
+        Enemy(WIDTH - 220, cy - 110, "melee"),
+        Enemy(WIDTH - 220, cy - 35, "melee"),
+        Enemy(WIDTH - 220, cy + 35, "melee"),
+        Enemy(WIDTH - 220, cy + 110, "melee"),
+        Enemy(WIDTH - 145, cy - 75, "ranged"),
+        Enemy(WIDTH - 145, cy, "ranged"),
+        Enemy(WIDTH - 145, cy + 75, "ranged"),
     ]
     initial_minerals = [
-        Mineral(420, 180),
-        Mineral(550, 150),
-        Mineral(620, 400),
-        Mineral(500, 300),
-        Mineral(380, 460),
+        Mineral(cx, cy),
+        Mineral(cx - 55, cy - 45),
+        Mineral(cx + 55, cy - 45),
+        Mineral(cx - 55, cy + 45),
+        Mineral(cx + 55, cy + 45),
     ]
     return initial_units, initial_enemies, initial_minerals
 
@@ -475,12 +529,17 @@ while running:
         elif event.type == pygame.KEYDOWN:
             if game_state in ("victory", "defeat") and event.key == pygame.K_r:
                 reset_game()
-            elif game_state == "playing" and event.key == pygame.K_ESCAPE:
-                for u in units:
-                    u.is_selected = False
-                is_dragging = False
-                drag_start = None
-                drag_current = None
+            elif game_state == "playing":
+                if event.key == pygame.K_ESCAPE:
+                    for u in units:
+                        u.is_selected = False
+                    is_dragging = False
+                    drag_start = None
+                    drag_current = None
+                elif event.key == pygame.K_1:
+                    try_buy_unit("melee")
+                elif event.key == pygame.K_2:
+                    try_buy_unit("ranged")
 
         elif event.type == pygame.MOUSEBUTTONDOWN:
             if game_state in ("victory", "defeat"):
@@ -488,9 +547,14 @@ while running:
                     reset_game()
             else:
                 if event.button == 1:
-                    is_dragging = True
-                    drag_start = event.pos
-                    drag_current = event.pos
+                    if BUY_MELEE_RECT.collidepoint(event.pos):
+                        try_buy_unit("melee")
+                    elif BUY_RANGED_RECT.collidepoint(event.pos):
+                        try_buy_unit("ranged")
+                    else:
+                        is_dragging = True
+                        drag_start = event.pos
+                        drag_current = event.pos
                 elif event.button == 3:
                     selected_units = [u for u in units if u.is_selected]
                     if selected_units:
@@ -612,6 +676,8 @@ while running:
     screen.blit(selected_text, (20, 50))
     screen.blit(roster_text, (20, 80))
     screen.blit(enemy_text, (20, 110))
+
+    draw_recruit_buttons(screen, mouse_pos, player_minerals)
 
     if game_state in ("victory", "defeat"):
         draw_end_screen(screen, game_state, mouse_pos)
