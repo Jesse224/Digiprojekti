@@ -7,19 +7,32 @@ import pygame
 pygame.init()
 pygame.font.init()
 
-# Ruudun asetukset
-WIDTH, HEIGHT = 800, 600
+# Ruudun asetukset (+25 % alkuperäisestä 800x600 koosta)
+WIDTH, HEIGHT = 1000, 750
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("RTS Prototyyppi - Voitto ja häviö")
+pygame.display.set_caption("RTS Prototyyppi - Kasvatus ja puolustus")
 clock = pygame.time.Clock()
+
+# Yksiköiden hinnat mineraaleina
+MELEE_COST = 50
+RANGED_COST = 75
 
 # Fontit
 font = pygame.font.SysFont(None, 28)
-title_font = pygame.font.SysFont(None, 64)
-button_font = pygame.font.SysFont(None, 36)
+hud_small_font = pygame.font.SysFont(None, 24)
+tutorial_body_font = pygame.font.SysFont(None, 27)
+tutorial_heading_font = pygame.font.SysFont(None, 32)
+title_font = pygame.font.SysFont(None, 58)
+button_font = pygame.font.SysFont(None, 34)
 
-# Painikkeen sijainti ja koko
+# Painikkeiden sijainnit ja koot
 RESTART_BUTTON_RECT = pygame.Rect(WIDTH // 2 - 125, HEIGHT // 2 + 25, 250, 54)
+BUY_MELEE_RECT = pygame.Rect(20, HEIGHT - 54, 175, 36)
+BUY_RANGED_RECT = pygame.Rect(205, HEIGHT - 54, 175, 36)
+HELP_BUTTON_RECT = pygame.Rect(WIDTH - 135, 20, 115, 36)
+
+TUTORIAL_START_RECT = pygame.Rect(WIDTH // 2 - 130, HEIGHT - 120, 260, 52)
+TUTORIAL_RESTART_RECT = pygame.Rect(WIDTH // 2 - 115, HEIGHT - 58, 230, 40)
 
 # Värit
 BG_COLOR = (30, 30, 35)
@@ -32,6 +45,8 @@ TARGET_COLOR = (220, 20, 60)
 ATTACK_TARGET_COLOR = (255, 110, 30)
 MINERAL_COLOR = (0, 200, 150)
 TEXT_COLOR = (240, 240, 240)
+MUTED_TEXT_COLOR = (185, 192, 205)
+DISABLED_TEXT_COLOR = (135, 140, 150)
 BOX_BORDER_COLOR = (255, 215, 0)
 BOX_FILL_COLOR = (255, 215, 0, 40)
 HP_BG_COLOR = (70, 20, 20)
@@ -43,11 +58,16 @@ SWORD_GUARD_COLOR = (245, 195, 65)
 HILT_COLOR = (120, 75, 40)
 BOW_WOOD_COLOR = (165, 105, 50)
 BOW_STRING_COLOR = (235, 235, 235)
-OVERLAY_COLOR = (10, 10, 14, 185)
+OVERLAY_COLOR = (10, 10, 14, 195)
+TUTORIAL_PANEL_COLOR = (38, 40, 48)
 VICTORY_COLOR = (80, 225, 125)
 DEFEAT_COLOR = (235, 75, 75)
+ACCENT_COLOR = (95, 195, 225)
 BUTTON_COLOR = (65, 125, 190)
 BUTTON_HOVER_COLOR = (85, 150, 220)
+BUTTON_SECONDARY_COLOR = (55, 62, 74)
+BUTTON_SECONDARY_HOVER = (72, 82, 98)
+BUTTON_DISABLED_COLOR = (45, 50, 60)
 BUTTON_BORDER_COLOR = (220, 230, 240)
 
 
@@ -375,24 +395,148 @@ def issue_move_or_attack(pos, selected_units, enemies):
             u.target_y = pos[1] + random.uniform(-15, 15)
 
 
+def try_buy_unit(unit_type):
+    """Ostaa uuden yksikön, jos pelaajalla on riittävästi mineraaleja."""
+    global player_minerals, units
+    cost = MELEE_COST if unit_type == "melee" else RANGED_COST
+    if player_minerals < cost:
+        return False
+
+    player_minerals -= cost
+    spawn_x = 160 + random.uniform(-25, 25)
+    spawn_y = HEIGHT // 2 + random.uniform(-50, 50)
+    new_unit = Unit(spawn_x, spawn_y, unit_type)
+    units.append(new_unit)
+    return True
+
+
+def draw_help_button(surface, mouse_pos):
+    """Piirtää pienen ohjenapin pelikentän oikeaan yläkulmaan."""
+    hovered = HELP_BUTTON_RECT.collidepoint(mouse_pos)
+    bg = BUTTON_HOVER_COLOR if hovered else BUTTON_SECONDARY_COLOR
+    pygame.draw.rect(surface, bg, HELP_BUTTON_RECT, border_radius=6)
+    pygame.draw.rect(surface, BUTTON_BORDER_COLOR, HELP_BUTTON_RECT, 2, border_radius=6)
+    lbl = hud_small_font.render("H: Ohjeet", True, TEXT_COLOR)
+    surface.blit(lbl, lbl.get_rect(center=HELP_BUTTON_RECT.center))
+
+
+def draw_recruit_buttons(surface, mouse_pos, minerals_count):
+    """Piirtää pikanapit miekka- ja jousiyksiköiden ostamiseen."""
+    buttons = [
+        (BUY_MELEE_RECT, f"1: Miekka ({MELEE_COST})", MELEE_COST),
+        (BUY_RANGED_RECT, f"2: Jousi ({RANGED_COST})", RANGED_COST),
+    ]
+    for rect, label, cost in buttons:
+        can_afford = minerals_count >= cost
+        hovered = can_afford and rect.collidepoint(mouse_pos)
+        if not can_afford:
+            bg = BUTTON_DISABLED_COLOR
+            txt_color = DISABLED_TEXT_COLOR
+        else:
+            bg = BUTTON_HOVER_COLOR if hovered else BUTTON_COLOR
+            txt_color = TEXT_COLOR
+
+        pygame.draw.rect(surface, bg, rect, border_radius=6)
+        pygame.draw.rect(surface, BUTTON_BORDER_COLOR, rect, 2, border_radius=6)
+
+        lbl_surf = hud_small_font.render(label, True, txt_color)
+        lbl_rect = lbl_surf.get_rect(center=rect.center)
+        surface.blit(lbl_surf, lbl_rect)
+
+
+def draw_tutorial_screen(surface, mouse_pos, has_started):
+    """Piirtää aloitus- ja ohjeruudun."""
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill(OVERLAY_COLOR)
+    surface.blit(overlay, (0, 0))
+
+    panel_rect = pygame.Rect(110, 65, WIDTH - 220, HEIGHT - 130)
+    pygame.draw.rect(surface, TUTORIAL_PANEL_COLOR, panel_rect, border_radius=12)
+    pygame.draw.rect(surface, BUTTON_BORDER_COLOR, panel_rect, 2, border_radius=12)
+
+    title_text = "RTS peli" if not has_started else "Ohjeet ja tilannekatsaus"
+    title_surf = title_font.render(title_text, True, ACCENT_COLOR)
+    surface.blit(title_surf, title_surf.get_rect(center=(WIDTH // 2, 115)))
+
+    intro_surf = tutorial_body_font.render(
+        "Pienimuotoinen RTS-prototyyppi: kerää mineraaleja kartan keskeltä, vahvista joukkojasi",
+        True,
+        TEXT_COLOR,
+    )
+    intro_surf2 = tutorial_body_font.render(
+        "ja kukista vihollisjoukko menettämättä kaikkia omia yksiköitäsi.",
+        True,
+        TEXT_COLOR,
+    )
+    surface.blit(intro_surf, intro_surf.get_rect(center=(WIDTH // 2, 168)))
+    surface.blit(intro_surf2, intro_surf2.get_rect(center=(WIDTH // 2, 196)))
+
+    controls_title = tutorial_heading_font.render("Ohjaus ja mekaniikat", True, SELECTED_COLOR)
+    surface.blit(controls_title, (panel_rect.left + 45, 242))
+
+    lines = [
+        "• Valinta: Klikkaa yksikköä tai maalaa useampi hiiren vasemmalla painikkeella.",
+        "• Liikkuminen ja hyökkäys: Klikkaa kenttää tai vihollista (vasen tai oikea painike).",
+        "• Valinnan poisto: Paina ESC (yksiköt jatkavat annettua liikkumiskäskyä).",
+        f"• Yksiköiden osto: Paina 1 (Miekka, {MELEE_COST}) tai 2 (Jousi, {RANGED_COST}) tai käytä alareunan nappeja.",
+        "• Joukkotyypit: Miekka unit iskee läheltä, Jousi unit ampuu kaukaa.",
+        "• Ohjeruutu: Avaa tai sulje tämä näkymä milloin tahansa painamalla H.",
+    ]
+
+    y_pos = 282
+    for line in lines:
+        line_surf = tutorial_body_font.render(line, True, TEXT_COLOR)
+        surface.blit(line_surf, (panel_rect.left + 45, y_pos))
+        y_pos += 34
+
+    # Pääpainike: Aloita peli / Jatka peliä
+    start_hovered = TUTORIAL_START_RECT.collidepoint(mouse_pos)
+    start_bg = BUTTON_HOVER_COLOR if start_hovered else BUTTON_COLOR
+    pygame.draw.rect(surface, start_bg, TUTORIAL_START_RECT, border_radius=8)
+    pygame.draw.rect(surface, BUTTON_BORDER_COLOR, TUTORIAL_START_RECT, 2, border_radius=8)
+
+    start_label = "Aloita peli" if not has_started else "Jatka peliä"
+    start_surf = button_font.render(start_label, True, TEXT_COLOR)
+    surface.blit(start_surf, start_surf.get_rect(center=TUTORIAL_START_RECT.center))
+
+    # Jos peli on jo käynnissä, tarjotaan myös selkeä nollausvaihtoehto
+    if has_started:
+        rst_hovered = TUTORIAL_RESTART_RECT.collidepoint(mouse_pos)
+        rst_bg = BUTTON_SECONDARY_HOVER if rst_hovered else BUTTON_SECONDARY_COLOR
+        pygame.draw.rect(surface, rst_bg, TUTORIAL_RESTART_RECT, border_radius=8)
+        pygame.draw.rect(surface, BUTTON_BORDER_COLOR, TUTORIAL_RESTART_RECT, 2, border_radius=8)
+        rst_surf = hud_small_font.render("Aloita alusta", True, TEXT_COLOR)
+        surface.blit(rst_surf, rst_surf.get_rect(center=TUTORIAL_RESTART_RECT.center))
+    else:
+        hint_surf = hud_small_font.render(
+            "Paina ENTER tai SPACE aloittaaksesi", True, MUTED_TEXT_COLOR
+        )
+        surface.blit(hint_surf, hint_surf.get_rect(center=(WIDTH // 2, HEIGHT - 42)))
+
+
 def create_initial_entities():
+    cx, cy = WIDTH // 2, HEIGHT // 2  # Kartan keskipiste (500, 375)
     initial_units = [
-        Unit(140, 210, "melee"),
-        Unit(140, 290, "melee"),
-        Unit(100, 250, "ranged"),
-        Unit(190, 250, "ranged"),
+        Unit(160, cy - 45, "melee"),
+        Unit(160, cy + 45, "melee"),
+        Unit(115, cy, "ranged"),
+        Unit(210, cy, "ranged"),
     ]
     initial_enemies = [
-        Enemy(610, 210, "melee"),
-        Enemy(610, 310, "melee"),
-        Enemy(670, 260, "ranged"),
+        Enemy(WIDTH - 220, cy - 110, "melee"),
+        Enemy(WIDTH - 220, cy - 35, "melee"),
+        Enemy(WIDTH - 220, cy + 35, "melee"),
+        Enemy(WIDTH - 220, cy + 110, "melee"),
+        Enemy(WIDTH - 145, cy - 75, "ranged"),
+        Enemy(WIDTH - 145, cy, "ranged"),
+        Enemy(WIDTH - 145, cy + 75, "ranged"),
     ]
     initial_minerals = [
-        Mineral(420, 180),
-        Mineral(550, 150),
-        Mineral(620, 400),
-        Mineral(500, 300),
-        Mineral(380, 460),
+        Mineral(cx, cy),
+        Mineral(cx - 55, cy - 45),
+        Mineral(cx + 55, cy - 45),
+        Mineral(cx - 55, cy + 45),
+        Mineral(cx + 55, cy + 45),
     ]
     return initial_units, initial_enemies, initial_minerals
 
@@ -439,7 +583,8 @@ def draw_end_screen(surface, state, mouse_pos):
 player_minerals = 0
 units, enemies, minerals = create_initial_entities()
 shot_effects = []
-game_state = "playing"  # "playing", "victory", "defeat"
+game_state = "tutorial"  # "tutorial", "playing", "victory", "defeat"
+has_started_game = False
 
 # Valintalaatikon tilamuuttujat
 is_dragging = False
@@ -448,23 +593,35 @@ drag_current = None
 DRAG_THRESHOLD = 6
 
 
-def reset_game():
+def reset_game(open_tutorial=False):
     """Nollaa pelin alkutilaan."""
     global player_minerals, units, enemies, minerals, shot_effects, game_state
-    global is_dragging, drag_start, drag_current
+    global has_started_game, is_dragging, drag_start, drag_current
 
     player_minerals = 0
     units, enemies, minerals = create_initial_entities()
     shot_effects = []
-    game_state = "playing"
     is_dragging = False
     drag_start = None
     drag_current = None
+    if open_tutorial:
+        game_state = "tutorial"
+        has_started_game = False
+    else:
+        game_state = "playing"
+        has_started_game = True
+
+
+def start_or_resume_game():
+    """Käynnistää pelin tai jatkaa sitä ohjeruudusta."""
+    global game_state, has_started_game
+    has_started_game = True
+    game_state = "playing"
 
 
 async def main():
     global player_minerals, units, enemies, minerals, shot_effects, game_state
-    global is_dragging, drag_start, drag_current
+    global has_started_game, is_dragging, drag_start, drag_current
 
     running = True
     while running:
@@ -476,24 +633,55 @@ async def main():
                 running = False
 
             elif event.type == pygame.KEYDOWN:
-                if game_state in ("victory", "defeat") and event.key == pygame.K_r:
-                    reset_game()
-                elif game_state == "playing" and event.key == pygame.K_ESCAPE:
-                    for u in units:
-                        u.is_selected = False
-                    is_dragging = False
-                    drag_start = None
-                    drag_current = None
+                if game_state == "tutorial":
+                    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                        start_or_resume_game()
+                    elif event.key == pygame.K_h and has_started_game:
+                        start_or_resume_game()
+                elif game_state in ("victory", "defeat") and event.key == pygame.K_r:
+                    reset_game(open_tutorial=False)
+                elif game_state == "playing":
+                    if event.key == pygame.K_h:
+                        game_state = "tutorial"
+                        is_dragging = False
+                        drag_start = None
+                        drag_current = None
+                    elif event.key == pygame.K_ESCAPE:
+                        for u in units:
+                            u.is_selected = False
+                        is_dragging = False
+                        drag_start = None
+                        drag_current = None
+                    elif event.key == pygame.K_1:
+                        try_buy_unit("melee")
+                    elif event.key == pygame.K_2:
+                        try_buy_unit("ranged")
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
-                if game_state in ("victory", "defeat"):
+                if game_state == "tutorial":
+                    if event.button == 1:
+                        if TUTORIAL_START_RECT.collidepoint(event.pos):
+                            start_or_resume_game()
+                        elif has_started_game and TUTORIAL_RESTART_RECT.collidepoint(event.pos):
+                            reset_game(open_tutorial=False)
+                elif game_state in ("victory", "defeat"):
                     if event.button == 1 and RESTART_BUTTON_RECT.collidepoint(event.pos):
-                        reset_game()
+                        reset_game(open_tutorial=False)
                 else:
                     if event.button == 1:
-                        is_dragging = True
-                        drag_start = event.pos
-                        drag_current = event.pos
+                        if HELP_BUTTON_RECT.collidepoint(event.pos):
+                            game_state = "tutorial"
+                            is_dragging = False
+                            drag_start = None
+                            drag_current = None
+                        elif BUY_MELEE_RECT.collidepoint(event.pos):
+                            try_buy_unit("melee")
+                        elif BUY_RANGED_RECT.collidepoint(event.pos):
+                            try_buy_unit("ranged")
+                        else:
+                            is_dragging = True
+                            drag_start = event.pos
+                            drag_current = event.pos
                     elif event.button == 3:
                         selected_units = [u for u in units if u.is_selected]
                         if selected_units:
@@ -613,7 +801,12 @@ async def main():
         screen.blit(roster_text, (20, 80))
         screen.blit(enemy_text, (20, 110))
 
-        if game_state in ("victory", "defeat"):
+        draw_help_button(screen, mouse_pos)
+        draw_recruit_buttons(screen, mouse_pos, player_minerals)
+
+        if game_state == "tutorial":
+            draw_tutorial_screen(screen, mouse_pos, has_started_game)
+        elif game_state in ("victory", "defeat"):
             draw_end_screen(screen, game_state, mouse_pos)
 
         pygame.display.flip()
